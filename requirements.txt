@@ -1,0 +1,5 @@
+streamlit
+anthropic
+qrcode[pil]
+pandas
+psycopg[binary]
