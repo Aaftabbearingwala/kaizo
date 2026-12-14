@@ -14,6 +14,7 @@ import ai_insights
 import db
 import help_ai
 import i18n
+import machine_types
 import stickers
 
 HERE = Path(__file__).parent
@@ -284,17 +285,27 @@ def machines_page(f):
         db.update_factory(f["id"], app_url=app_url)
 
     with st.expander("➕ Add a machine", expanded=not db.machines(f["id"])):
+        # The type list sits outside the form so the suggested service days update when you pick a type.
+        choice = st.selectbox("Machine type", machine_types.OPTIONS, index=None,
+                              placeholder="Pick a type (start typing to search)...", key="mtype_choice")
         with st.form("add_machine", clear_on_submit=True):
-            name = st.text_input("Machine name (e.g. Lathe 4)")
-            mtype = st.text_input("Type (Lathe, CNC, Press, Compressor...)")
+            name = st.text_input("Machine name (e.g. Lathe 4, Welding Robot 1)")
+            custom = ""
+            if choice == machine_types.OTHER:
+                custom = st.text_input("Type the machine type")
             last = st.date_input("Last service date", value=dt.date.today())
-            every = st.number_input("Service every (days)", min_value=7, value=90, step=7)
+            suggested = machine_types.DAYS.get(choice, 90)
+            every = st.number_input("Service every (days)", min_value=7, value=suggested, step=7,
+                                    help="Suggested for this type. Change it if the maker's manual says otherwise.")
             if st.form_submit_button("Add machine"):
-                if name.strip():
-                    db.add_machine(f["id"], name.strip(), mtype.strip(), last.isoformat(), int(every))
-                    st.rerun()
-                else:
+                mtype = custom.strip() if choice == machine_types.OTHER else machine_types.TYPE_NAME.get(choice, "")
+                if not name.strip():
                     st.warning("Enter a machine name.")
+                elif not mtype:
+                    st.warning("Pick a machine type (or choose 'Other' and type it).")
+                else:
+                    db.add_machine(f["id"], name.strip(), mtype, last.isoformat(), int(every))
+                    st.rerun()
 
     ms = db.machines(f["id"])
     if not ms:
