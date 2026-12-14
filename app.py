@@ -20,7 +20,15 @@ import stickers
 HERE = Path(__file__).parent
 st.set_page_config(page_title="Kaizo", page_icon=str(HERE / "kaizo.png"), layout="centered",
                    initial_sidebar_state="collapsed")
-db.init()
+
+
+@st.cache_resource(show_spinner=False)
+def _setup_database():
+    db.init()  # creates tables once per server start (online this saves ~2 s on every click)
+    return True
+
+
+_setup_database()
 
 st.markdown("""
 <style>
@@ -93,6 +101,10 @@ def problem_text(lang: str, stored: str) -> str:
 
 def fmt(iso: str) -> str:
     return dt.datetime.fromisoformat(iso).strftime("%d %b, %I:%M %p")
+
+
+def owner_link(f) -> str:
+    return (f["app_url"] or os.environ.get("APP_URL", "")).strip()
 
 
 def whatsapp_link(number: str, text: str) -> str:
@@ -181,7 +193,8 @@ def _worker_screen(mid: int, ctx: dict):
             db.fix(ob["id"], fixed_by.strip(), fix_note.strip(), int(cost))
             hrs = db.downtime_hours(dict(ob, fixed_at=db.now()))
             msg = (f"✅ {m['name']} chalu ho gayi\nFixed by {fixed_by.strip()} at {fmt(db.now())}\n"
-                   f"Downtime: {hrs:.1f} hrs\nKaam: {fix_note or '-'}\nKharcha: ₹{int(cost)}\n- Kaizo")
+                   f"Downtime: {hrs:.1f} hrs\nKaam: {fix_note or '-'}\nKharcha: ₹{int(cost)}\n"
+                   f"{'Dashboard: ' + owner_link(f) if owner_link(f) else ''}\n- Kaizo")
             st.session_state["flash"] = (i18n.t(L, "fixed_ok", h=f"{hrs:.1f}"), whatsapp_link(f["whatsapp"], msg))
             st.rerun()
         return
@@ -204,7 +217,8 @@ def _worker_screen(mid: int, ctx: dict):
         problem = db.PROBLEMS[idx]
         db.report(mid, problem, note.strip(), photo.getvalue() if photo else None, name.strip())
         msg = (f"🔴 {m['name']} band hai\nProblem: {problem}\n{note}\n"
-               f"Reported by {name.strip()} at {fmt(db.now())}\n- Kaizo")
+               f"Reported by {name.strip()} at {fmt(db.now())}\n"
+               f"{'Dashboard: ' + owner_link(f) if owner_link(f) else ''}\n- Kaizo")
         st.session_state["flash"] = (i18n.t(L, "reported"), whatsapp_link(f["whatsapp"], msg))
         st.rerun()
 
@@ -212,18 +226,21 @@ def _worker_screen(mid: int, ctx: dict):
 # =====================================================================
 # OWNER SCREENS
 # =====================================================================
-def machine_status(m):
-    ob = db.open_breakdown(m["id"])
+def machine_status(m, down: dict):
+    ob = down.get(m["id"])
     if ob:
         return "🔴 Down", f"{ob['problem']} since {fmt(ob['reported_at'])}"
     due = db.service_due_date(m)
-    if due and due <= dt.date.today() + dt.timedelta(days=7):
-        late = "OVERDUE " if due < dt.date.today() else ""
+    if due and due <= db.today() + dt.timedelta(days=7):
+        late = "OVERDUE " if due < db.today() else ""
         return "🟡 Service due", f"{late}{due.strftime('%d %b')}"
     return "🟢 Running", ""
 
 
 def dashboard(f):
+    if not (f["whatsapp"] or "").strip():
+        st.warning("📲 Add the owner's **WhatsApp number** in ⚙️ Settings, so breakdown alerts from workers "
+                   "go straight to the owner's phone.")
     bs = db.breakdowns(f["id"], 30)
     hours = sum(db.downtime_hours(b) for b in bs)
     st.subheader("Last 30 days")
@@ -236,9 +253,10 @@ def dashboard(f):
 
     st.subheader("Machines right now")
     ms = db.machines(f["id"])
+    down = db.open_breakdowns(f["id"])
     pill = {"🔴": "down", "🟡": "due", "🟢": "ok"}
     for m in ms:
-        status, detail = machine_status(m)
+        status, detail = machine_status(m, down)
         st.markdown(
             f'<div class="kz-card"><div><div class="kz-name">⚙️ {html.escape(m["name"])}</div>'
             f'<div class="kz-detail">{html.escape(m["type"] or "")} {("· " + html.escape(detail)) if detail else ""}'
@@ -293,7 +311,7 @@ def machines_page(f):
             custom = ""
             if choice == machine_types.OTHER:
                 custom = st.text_input("Type the machine type")
-            last = st.date_input("Last service date", value=dt.date.today())
+            last = st.date_input("Last service date", value=db.today())
             suggested = machine_types.DAYS.get(choice, 90)
             every = st.number_input("Service every (days)", min_value=7, value=suggested, step=7,
                                     help="Suggested for this type. Change it if the maker's manual says otherwise.")
@@ -359,7 +377,7 @@ def history_page(f):
 def data_for_ai(f) -> str:
     bs = db.breakdowns(f["id"], 30)
     lines = [f"Factory: {f['name']}. Estimated loss per hour of downtime: Rs {f['loss_per_hour']}.",
-             f"Today: {dt.date.today()}.", "", "Machines:"]
+             f"Today: {db.today()}.", "", "Machines:"]
     for m in db.machines(f["id"]):
         mine = [b for b in bs if b["machine_id"] == m["id"]]
         lines.append(f"- {m['name']} ({m['type']}): {len(mine)} breakdowns, "
@@ -438,9 +456,13 @@ def login_screen():
         pin = st.text_input(i18n.t(L, "pin"), type="password")
         go = st.form_submit_button(i18n.t(L, "login"), type="primary", width="stretch")
     if go:
-        if db.check_pin(int(fid), pin):
+        result = db.login(int(fid), pin)
+        if result == "ok":
             st.session_state["auth_fid"] = int(fid)
             st.rerun()
+        elif result == "locked":
+            st.error(f"🔒 Too many wrong PINs. Try again after {db.LOCK_MINUTES} minutes. "
+                     f"/ Bahut baar galat PIN. {db.LOCK_MINUTES} minute baad try karein.")
         else:
             st.error(i18n.t(L, "wrong"))
     st.info(f"👷  {i18n.t(L, 'workers_note')}")
