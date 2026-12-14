@@ -1,0 +1,37 @@
+# Keeps the free Streamlit app awake, so a worker scanning a QR sticker never sees the "Zzzz, wake up" page.
+# Runs every 6 hours: opens Kaizo in a real (hidden) browser and presses the wake-up button if the app is asleep.
+name: Keep Kaizo awake
+on:
+  schedule:
+    - cron: "17 */6 * * *"
+  workflow_dispatch:
+jobs:
+  wake:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install a hidden browser
+        run: pip install playwright && python -m playwright install --with-deps chromium
+      - name: Open Kaizo (and wake it up if it is asleep)
+        run: |
+          python - <<'PY'
+          from playwright.sync_api import sync_playwright
+          URL = "https://kaizo-factory.streamlit.app/"
+          with sync_playwright() as p:
+              browser = p.chromium.launch()
+              page = browser.new_page()
+              page.goto(URL, timeout=120000)
+              page.wait_for_timeout(8000)
+              button = page.get_by_role("button", name="Yes, get this app back up!")
+              if button.count():
+                  print("Kaizo was asleep - waking it up")
+                  button.click()
+                  page.wait_for_timeout(90000)
+              else:
+                  print("Kaizo is awake")
+                  page.wait_for_timeout(20000)
+              browser.close()
+          PY
